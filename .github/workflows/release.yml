@@ -44,6 +44,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.0
+
       - id: version
         name: Validate release version
         shell: bash
@@ -51,7 +55,8 @@ jobs:
           set -euo pipefail
           tag_version="${GITHUB_REF_NAME#v}"
           [[ "$tag_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          package_version="$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)"
+          package_version="$(cargo metadata --no-deps --format-version 1 | jq -r \
+            '.packages[] | select(.name == "stacktory") | .version')"
           test "$tag_version" = "$package_version"
           echo "version=$tag_version" >> "$GITHUB_OUTPUT"
           echo "image=ghcr.io/zoranner/stacktory" >> "$GITHUB_OUTPUT"
@@ -161,12 +166,8 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           name: Stacktory ${{ needs.prepare.outputs.version }}
-          body: |
-            Image: ${{ needs.prepare.outputs.image }}:${{ needs.prepare.outputs.version }}
-            Offline images: stacktory-${{ needs.prepare.outputs.version }}-linux-amd64.tar, stacktory-${{ needs.prepare.outputs.version }}-linux-arm64.tar
-            GitHub shows each offline image's SHA-256 digest in the release asset metadata.
+          body: ""
           files: |
             artifacts/*.tar
           fail_on_unmatched_files: true
           overwrite_files: true
-          generate_release_notes: true
