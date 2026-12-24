@@ -19,7 +19,7 @@ Stacktory 只做只读下载，不提供发布、上传、删除、账号和权�
 | 技术栈 | 支持内容 | 客户端配置 |
 | --- | --- | --- |
 | Rustup | 安装、更新 Rust 工具链和组件 | `RUSTUP_DIST_SERVER=<服务地址>/mirror/rustup/group` |
-| Cargo | 下载 crates.io 依赖 | Sparse registry `<服务地址>/mirror/cargo/group/` |
+| Cargo | 下载 crates.io 依赖、`cargo search` 搜索 | Sparse registry `<服务地址>/mirror/cargo/group/` |
 | npm / Bun | 安装 npm 依赖 | registry `<服务地址>/mirror/npm/group/` |
 | PyPI | 通过 Simple API 只读安装 Python 包 | `index-url=<服务地址>/mirror/pypi/group/simple/` |
 | NuGet | 只读 restore、查询和漏洞数据 | source `<服务地址>/mirror/nuget/group/v3/index.json` |

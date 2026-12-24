@@ -17,6 +17,7 @@ pub struct IndexRecord {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CargoRegistryConfig {
     pub dl: String,
+    pub api: Option<String>,
 }
 
 #[derive(Debug, Error)]
@@ -60,6 +61,7 @@ struct RawIndexRecord {
 #[derive(Deserialize)]
 struct RawRegistryConfig {
     dl: Option<String>,
+    api: Option<String>,
 }
 
 pub fn parse_registry_config(source: &[u8]) -> Result<CargoRegistryConfig, CargoConfigError> {
@@ -69,7 +71,8 @@ pub fn parse_registry_config(source: &[u8]) -> Result<CargoRegistryConfig, Cargo
         .filter(|dl| !dl.is_empty())
         .ok_or(CargoConfigError::MissingDownloadTemplate)?;
     validate_template_markers(&dl)?;
-    Ok(CargoRegistryConfig { dl })
+    let api = raw.api.filter(|api| !api.is_empty());
+    Ok(CargoRegistryConfig { dl, api })
 }
 
 pub fn parse_index_lines(source: &str) -> Result<Vec<IndexRecord>, CargoIndexError> {
@@ -223,6 +226,14 @@ pub(crate) fn download_template(root_url: &Url, entry_name: &str) -> String {
     root_url.set_fragment(None);
     let base = root_url.as_str().trim_end_matches('/');
     format!("{base}/mirror/cargo/{entry_name}/crates/{{crate}}/{{version}}.crate")
+}
+
+pub(crate) fn registry_api_base(root_url: &Url, entry_name: &str) -> String {
+    let mut root_url = root_url.clone();
+    root_url.set_query(None);
+    root_url.set_fragment(None);
+    let base = root_url.as_str().trim_end_matches('/');
+    format!("{base}/mirror/cargo/{entry_name}")
 }
 
 pub(crate) fn sparse_path_for_request(path: &str) -> Result<(String, String), CargoPathError> {

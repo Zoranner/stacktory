@@ -87,6 +87,19 @@ fn expands_all_supported_download_markers() {
 }
 
 #[test]
+fn parses_optional_registry_api_base() {
+    let config = parse_registry_config(
+        br#"{"dl":"https://download.example/{crate}/{version}","api":"https://crates.io"}"#,
+    )
+    .expect("registry config");
+    assert_eq!(config.api.as_deref(), Some("https://crates.io"));
+
+    let config = parse_registry_config(br#"{"dl":"https://download.example/{crate}/{version}"}"#)
+        .expect("registry config");
+    assert_eq!(config.api, None);
+}
+
+#[test]
 fn sparse_prefixes_have_no_trailing_separator() {
     for (crate_name, expected) in [("a", "1"), ("ab", "2"), ("abc", "3/a"), ("serde", "se/rd")] {
         assert_eq!(sparse_prefix(crate_name).expect("prefix"), expected);

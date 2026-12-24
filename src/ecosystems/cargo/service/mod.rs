@@ -19,12 +19,13 @@ use crate::{
 };
 
 use super::{
-    index::{CargoIndexError, download_template, sparse_path_for_request},
+    index::{CargoIndexError, download_template, registry_api_base, sparse_path_for_request},
     path::{CargoPath, CargoPathError, normalize_crate_name, validate_version},
 };
 
 mod artifact;
 mod index;
+mod search;
 
 use artifact::{cleanup_temporary_artifacts, crate_file_response};
 
@@ -71,6 +72,8 @@ pub enum CargoError {
     Source(#[from] SourcePoolError),
     #[error("cargo crate `{name}` version `{version}` was not found in the index")]
     MissingVersion { name: String, version: String },
+    #[error("cargo search query is invalid: {0}")]
+    InvalidSearchQuery(String),
     #[error("cargo storage I/O failed: {0}")]
     Storage(#[from] io::Error),
     #[error(transparent)]
@@ -108,10 +111,11 @@ impl CargoService {
         &self,
         entry_name: &str,
         path: &str,
+        query: Option<&str>,
         pool: &SourcePool,
         base_url: &Url,
     ) -> Response {
-        match self.serve(entry_name, path, pool, base_url).await {
+        match self.serve(entry_name, path, query, pool, base_url).await {
             Ok(CargoPayload::Bytes(content_type, body)) => {
                 response(StatusCode::OK, content_type, body)
             }
@@ -124,6 +128,7 @@ impl CargoService {
         &self,
         entry_name: &str,
         path: &str,
+        query: Option<&str>,
         pool: &SourcePool,
         base_url: &Url,
     ) -> Result<CargoPayload, CargoError> {
@@ -135,6 +140,10 @@ impl CargoService {
                 "application/json",
                 self.config(entry_name, base_url)?,
             ));
+        }
+        if path == "api/v1/crates" {
+            let body = self.search(entry_name, query, pool).await?;
+            return Ok(CargoPayload::Bytes("application/json", body));
         }
         if let Ok((crate_name, _)) = sparse_path_for_request(path) {
             let body = self
@@ -155,6 +164,7 @@ impl CargoService {
     fn config(&self, entry_name: &str, base_url: &Url) -> Result<Vec<u8>, CargoError> {
         let body = json!({
             "dl": download_template(base_url, entry_name),
+            "api": registry_api_base(base_url, entry_name),
         });
         Ok(serde_json::to_vec(&body).expect("static cargo config is serializable"))
     }
@@ -233,7 +243,13 @@ impl Adapter for CargoAdapter {
                 return axum::http::StatusCode::METHOD_NOT_ALLOWED.into_response();
             }
             service
-                .handle_request(&source_name, &request.path, &pool, &request.base_url)
+                .handle_request(
+                    &source_name,
+                    &request.path,
+                    request.query.as_deref(),
+                    &pool,
+                    &request.base_url,
+                )
                 .await
         })
     }
@@ -265,6 +281,7 @@ fn cargo_error_response(error: &CargoError) -> Response {
         CargoError::Path(_)
         | CargoError::MissingVersion { .. }
         | CargoError::Index(CargoIndexError::Path(_)) => StatusCode::NOT_FOUND,
+        CargoError::InvalidSearchQuery(_) => StatusCode::BAD_REQUEST,
         CargoError::Source(SourcePoolError::UnknownEntry(_)) => StatusCode::NOT_FOUND,
         CargoError::Source(SourcePoolError::TerminalSourceError { status, .. }) => {
             StatusCode::from_u16(*status).unwrap_or(StatusCode::BAD_GATEWAY)

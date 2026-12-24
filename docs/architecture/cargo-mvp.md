@@ -3,12 +3,14 @@
 ## 当前实现状态
 
 本文档覆盖 Cargo 协议细节。当前 Cargo MVP 已实现 Sparse Index、crate 下载、
-来源回退、缓存、checksum 校验和 metadata current/sidecar affinity：
+`cargo search` 搜索透传、来源回退、缓存、checksum 校验和 metadata
+current/sidecar affinity：
 
 - index 成功响应会持久化 `selected_proxy` sidecar。
 - artifact 请求先使用该 selected proxy；来源不可用或 checksum 失败时才按 group
   顺序回退。
 - 回退制品通过 checksum 校验后，才原子更新 artifact 和 selected proxy sidecar。
+- 搜索按上游 `config.json` 的 `api` 地址透传 `/api/v1/crates`，不缓存结果。
 - Cargo 读取、缓存命中/未命中、回退、发布和失败会写入现有 `AuditSink` 的结构化
   JSONL 事件。
 
@@ -21,6 +23,7 @@ crate 下载：
 /mirror/cargo/{name}/config.json
 /mirror/cargo/{name}/{sparse-index-path}
 /mirror/cargo/{name}/crates/**
+/mirror/cargo/{name}/api/v1/crates
 ```
 
 Cargo Git Index、publish、push、账号管理和任意 URL 代理不在范围内。
@@ -49,13 +52,34 @@ Stacktory 安全校验。同 scheme/host/port 且路径位于该 proxy `base_url
 proxy 的管理地址不一定就是 Cargo registry 根地址，部署前必须确认其配置、
 Sparse Index 和 `dl` 资源布局。
 
-Stacktory 对外的 `config.json` 不转发上游配置，而是生成唯一的 `dl` 模板：
+Stacktory 对外的 `config.json` 不转发上游配置，而是生成唯一的 `dl` 模板和
+`api` 地址：
 
 ```text
 {public_url}/mirror/cargo/{name}/crates/{crate}/{version}.crate
+{public_url}/mirror/cargo/{name}
 ```
 
+`api` 不带尾斜杠，Cargo 会请求 `{api}/api/v1/crates?q=<query>&per_page=<limit>`。
 因此 Cargo 客户端只会继续请求当前 Stacktory 命名入口。
+
+## 搜索
+
+搜索请求只接受 `q` 与 `per_page` 两个查询参数；`per_page` 必须是 1..=100 的
+整数，查询串不超过 16 KiB，不能含控制字符或非法编码，不合法返回 `400`。
+
+适配器按 group 顺序读取成员上游 `config.json` 的 `api` 字段；缺失视为该来源
+不支持搜索。请求 `{api}/api/v1/crates` 时复用 `dl` 相同的来源安全校验：同源
+私有地址或公网主机。响应须为 JSON 对象，包含数组 `crates` 和数字
+`meta.total`，且 `crates` 条目带字符串 `name`、`max_version`。
+
+成功响应原样返回，绑定单个 `selected_proxy` 并写入 `cargo_search_read` 审计
+（`object_type=search`、`cache_status=miss`）；不写任何缓存。成员无 `api`、
+响应不合法或来源失败时，group 按成员顺序回退；全部失败返回 `502`。
+
+客户端使用 `cargo search` 时需要在 Cargo 配置中提供 `[registries.<name>]` 的
+`index`，并用 `--registry <name>` 指定入口；只配置 crates.io source replacement
+时，Cargo 不会把 `cargo search` 的请求发到这个入口。
 
 ## Sparse Index
 
