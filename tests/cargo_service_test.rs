@@ -1025,6 +1025,32 @@ async fn cargo_storage_failure_returns_internal_server_error() {
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
+#[tokio::test]
+async fn cargo_index_audit_failure_returns_internal_server_error() {
+    let index_body = valid_index_body("expected crate");
+    let data_dir = tempdir().expect("data directory");
+    std::fs::write(data_dir.path().join("audit"), b"not a directory").expect("blocking audit path");
+    let upstream = start_server(Router::new().route(
+        "/se/rd/serde",
+        get({
+            let index_body = index_body.clone();
+            move || {
+                let index_body = index_body.clone();
+                async move { index_body }
+            }
+        }),
+    ))
+    .await;
+    let router = cargo_router(upstream, data_dir.path());
+
+    let response = router
+        .oneshot(get_request("/mirror/cargo/primary/se/rd/serde"))
+        .await
+        .expect("audit failure response");
+
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
 fn get_request(path: &str) -> Request<Body> {
     Request::get(path).body(Body::empty()).expect("request")
 }

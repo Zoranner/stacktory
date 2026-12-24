@@ -11,7 +11,7 @@ use url::Url;
 
 use crate::{
     PublicUrls, SourcePool,
-    audit::{AuditDetails, AuditSink},
+    audit::{AuditDetails, AuditError, AuditSink},
     upstream::{
         SourcePoolError,
         registry::{Adapter, AdapterFuture, AdapterRequest},
@@ -73,6 +73,8 @@ pub enum CargoError {
     MissingVersion { name: String, version: String },
     #[error("cargo storage I/O failed: {0}")]
     Storage(#[from] io::Error),
+    #[error(transparent)]
+    Audit(#[from] AuditError),
 }
 
 impl CargoAdapter {
@@ -179,8 +181,8 @@ impl CargoService {
         entry_name: &str,
         object_key: &str,
         details: CargoAuditDetails<'_>,
-    ) {
-        if let Err(error) = self.audit.record_detailed(
+    ) -> Result<(), CargoError> {
+        self.audit.record_detailed(
             event,
             object_key,
             if details.failure_category.is_some() {
@@ -198,9 +200,8 @@ impl CargoService {
                 failure_category: details.failure_category,
                 count: None,
             },
-        ) {
-            crate::logging::error(format!("audit write failed: {error}"));
-        }
+        )?;
+        Ok(())
     }
 }
 
@@ -273,7 +274,7 @@ fn cargo_error_response(error: &CargoError) -> Response {
             ..
         }) => StatusCode::from_u16(*status).unwrap_or(StatusCode::BAD_GATEWAY),
         CargoError::Source(_) | CargoError::Index(_) => StatusCode::BAD_GATEWAY,
-        CargoError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        CargoError::Storage(_) | CargoError::Audit(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     status.into_response()
 }

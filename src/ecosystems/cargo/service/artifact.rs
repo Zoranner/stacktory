@@ -75,7 +75,7 @@ impl CargoService {
                     cache_status: "hit",
                     failure_category: None,
                 },
-            );
+            )?;
             return Ok(file);
         }
 
@@ -92,7 +92,7 @@ impl CargoService {
                 cache_status: "miss",
                 failure_category: None,
             },
-        );
+        )?;
         while let Some(member) = run.next_member() {
             let config = match pool
                 .fetch(&member.name, "config.json", FetchOperation::Metadata)
@@ -112,7 +112,7 @@ impl CargoService {
                                 cache_status: "fallback",
                                 failure_category: Some("invalid_config"),
                             },
-                        );
+                        )?;
                         continue;
                     }
                 },
@@ -136,7 +136,7 @@ impl CargoService {
                                 "source_unavailable"
                             }),
                         },
-                    );
+                    )?;
                     continue;
                 }
                 Err(error) => return Err(error.into()),
@@ -193,7 +193,7 @@ impl CargoService {
                                 "source_unavailable"
                             }),
                         },
-                    );
+                    )?;
                     continue;
                 }
                 Err(error) => return Err(error.into()),
@@ -216,7 +216,7 @@ impl CargoService {
                             cache_status: "published",
                             failure_category: None,
                         },
-                    );
+                    )?;
                     return crate_file_at(&destination);
                 }
                 Ok(_) => {
@@ -236,7 +236,7 @@ impl CargoService {
                             cache_status: "fallback",
                             failure_category: Some("integrity_mismatch"),
                         },
-                    );
+                    )?;
                 }
                 Err(error) => {
                     let _ = fs::remove_file(&fetched.path);
@@ -258,7 +258,7 @@ impl CargoService {
                     "source_failed"
                 }),
             },
-        );
+        )?;
         Err(run.all_sources_failed(request_key).into())
     }
 

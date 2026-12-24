@@ -72,7 +72,7 @@ impl CargoService {
                                     cache_status: "hit",
                                     failure_category: None,
                                 },
-                            );
+                            )?;
                         }
                         Ok(fetched) => {
                             self.publish_index_cache(
@@ -101,7 +101,7 @@ impl CargoService {
                                     cache_status: "failed",
                                     failure_category: Some("not_found"),
                                 },
-                            );
+                            )?;
                             return Err(error);
                         }
                         Err(_) => {
@@ -115,7 +115,7 @@ impl CargoService {
                                     cache_status: "stale",
                                     failure_category: Some("source_failed"),
                                 },
-                            );
+                            )?;
                             return Ok(IndexSnapshot {
                                 body: contents,
                                 selected_proxy,
@@ -133,7 +133,7 @@ impl CargoService {
                         cache_status: "hit",
                         failure_category: None,
                     },
-                );
+                )?;
                 return Ok(IndexSnapshot {
                     body: contents,
                     selected_proxy,
@@ -151,7 +151,7 @@ impl CargoService {
                     cache_status: "miss",
                     failure_category: Some("invalid_cache"),
                 },
-            );
+            )?;
         }
 
         let fetched = self
@@ -250,7 +250,7 @@ impl CargoService {
                     "source_failed"
                 }),
             },
-        );
+        )?;
         Err(run.all_sources_failed(request_key).into())
     }
 
@@ -278,7 +278,7 @@ impl CargoService {
                 cache_status,
                 failure_category: None,
             },
-        );
+        )?;
         Ok(())
     }
 }
