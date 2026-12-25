@@ -162,6 +162,15 @@ members = ["official"]
 # 每个 proxy 必须声明 InstallerUrl 允许访问的安装包主机；未命中的 manifest 会被拒绝，
 # 不能把基础协议地址或任意 manifest URL 当成安装包下载来源。
 [winget]
+# 启用本地索引时可调整后台刷新间隔（秒，默认 86400）。
+# refresh_interval_secs = 86400
+
+# Winget 可选本地索引直接来源。它不能加入 group，启用后会在后台同步微软目录和
+# winget-pkgs manifest；运行镜像必须提供 git。取消下面注释即可启用：
+# [[winget.sources]]
+# name = "local"
+# type = "index"
+# base_url = "https://cdn.winget.microsoft.com/cache"
 
 [[winget.sources]]
 name = "winget-api"

@@ -12,7 +12,7 @@ Stacktory 只做只读下载，不提供发布、上传、删除、账号和权�
 - **完整性校验**：npm integrity、PyPI 文件摘要、NuGet 包摘要、Cargo 包校验、Docker digest、Winget `InstallerSha256` 等校验不通过的内容不会进入缓存。
 - **本地缓存与审计**：制品命中缓存后直接返回；缓存内容和访问、来源选择审计写到本地文件，不需要数据库。
 - **只读、免客户端凭据**：服务本身不要求客户端账号或 token，也不提供写入接口，减少凭据管理和误发布风险。
-- **轻量部署**：单个 Rust 二进制，文档页和静态资源内嵌；一个进程、一份配置和本地目录即可运行，Docker Compose 是可选方式。
+- **轻量部署**：单个 Rust 二进制，文档页和静态资源内嵌；一个进程、一份配置和本地目录即可运行，Docker Compose 是可选方式。启用 Winget 本地索引时额外需要 `git` 执行后台 manifest 同步。
 
 ## 支持的技术栈
 
@@ -26,7 +26,7 @@ Stacktory 只做只读下载，不提供发布、上传、删除、账号和权�
 | Docker | 只读拉取 Docker 镜像 | `registry-mirrors` 填 Docker source 配置的 `public_url` |
 | Unity UPM | 安装 UPM 包 | scoped registry `<服务地址>/mirror/upm/group` |
 | VS Code | 搜索和安装扩展，需要专用 VS Code 版本 | 扩展面板，配置专用版本的 `product.json` |
-| Winget | 搜索和安装 Windows 软件；协议已实现，真实客户端待验收 | `Microsoft.Rest` source `<服务地址>/mirror/winget/group/` |
+| Winget | REST 代理或本地全量索引；索引模式搜索、manifest 和安装包共用快照 | `Microsoft.Rest` source `<服务地址>/mirror/winget/{入口}/` |
 
 `<服务地址>` 对应 `config.toml` 的 `server.public_url`；`group` 是示例配置中的入口名，实际入口以你的 `sources` 配置为准。
 

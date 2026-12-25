@@ -7,12 +7,16 @@
 `/mirror/winget/{name}/...` 入口，把该入口添加为 `Microsoft.Rest` 类型的
 Winget source，完成搜索、manifest 获取和安装包下载。
 
-当前状态：已实现并注册路由，本地 HTTP 协议测试通过；真实 Winget 客户端
-联调仍需在管理员终端和受信任的 HTTPS 入口下执行。
+当前状态：已实现 REST proxy/group 和本地 `index` source；两者共享同一组
+Winget 路由。本地 HTTP 协议测试通过，真实 Winget 客户端联调仍需在管理员
+终端和受信任的 HTTPS 入口下执行。
 
 首期只覆盖 REST source 的 `information`、`manifestSearch`、`packageManifests`
 和安装包下载。source 发布、manifest 写入、账号、API key、私有认证、签名管理、
 依赖解析和任意 URL 代理不在范围内。配置和缓存仍使用文件系统，不引入数据库。
+
+本地索引模式维护只读 Microsoft 预索引目录和 manifest 快照，不引入独立数据库
+服务；Winget 提供的 `index.db` 是快照内的只读 SQLite 文件。
 
 ## 公共来源契约
 
@@ -63,6 +67,45 @@ group 只按 `members` 顺序回退同一生态的 proxy，不合并不同来源
 group 成员失败时沿用共享 `GroupRun` 和来源错误分类；成功后记录实际
 `selected_proxy`。安装包下载使用 manifest 绑定的 selected proxy，并在来源
 不可用或完整性失败时按 group 顺序尝试下一个成员。
+
+## 本地索引模式
+
+Winget `index` source 是直接入口，不能加入 group。它使用
+`[winget].refresh_interval_secs`（缺省 86400 秒）在后台同步
+`<base_url>/source.msix` 和官方 `microsoft/winget-pkgs` manifest，只为新 snapshot
+启动网络任务：
+
+```text
+<data_dir>/stores/winget/snapshots/<source>/<revision>/
+  snapshot.toml
+  catalog/index.db
+  manifests/...
+<data_dir>/stores/winget/snapshots/<source>/current.toml
+<data_dir>/stores/winget/sync/<source>/repository.git       # depth=1 可重建缓存
+```
+
+一个 snapshot 同时包含目录和对应 manifest；只有归档、schema、路径兼容性全部
+校验通过后才切换唯一 `current.toml`。请求在开始时取得 snapshot 租约，搜索和
+manifest 读取共用该租约。当前、上一和无租约条件之外的过期 snapshot 才由统一
+retention 清理，同步临时目录在启动和失败时清理。
+
+`index.db metadata` 当前要求 Winget catalog 1.7 或兼容的后续 minor。目录中的
+`pathparts` 末尾四位十六进制是索引内部叶节点，不直接作为 GitHub 目录；协议层
+定位 manifest 目录时移除该叶节点，兼容性由同步时校验实际 manifest 文件存在
+确认。搜索的 Winget 版本顺序使用独立数值/自然版本比较，不使用 SQLite 字符串
+排序。
+
+`manifestSearch` 响应在顶层返回 `ContinuationToken`，客户端下一页通过 HTTP
+`ContinuationToken` 请求头送回。游标绑定 snapshot revision、原请求摘要、offset
+和剩余结果数；换 snapshot 或换请求后旧游标返回错误。`FetchAllManifests=true`
+按无搜索条件枚举全部包。`packageManifests` 接受并校验 `Version`、`Channel`、
+`Market`；`Version`/`Channel` 过滤目录，`Market` 不剔除全球 manifest，只作为
+缺少显式默认 locale 时的本地化提示。
+
+Index 不读取 `installer_hosts`。manifest 中的安装包只允许公网 HTTPS，重定向
+最多三跳；连接使用已有公网解析器并固定校验后的地址。安装包经过现有
+`InstallerSha256`、artifact cache、installer token 和 binding 保留流程。代理
+和 group 的来源白名单语义保持不变。
 
 ## 路由
 

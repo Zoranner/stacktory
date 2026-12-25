@@ -53,5 +53,6 @@ winget install --source stacktory --id <PackageIdentifier> --exact
 - source add 需要管理员终端；普通权限终端会失败，不能用 --disable-interactivity 绕过。
 - 适配器只声明 REST 契约 1.0；上游不支持 1.0、返回认证要求或响应格式不符时会失败。
 - 上游 source 协议会原样显示，客户端负责接受并记录；Stacktory 不会替客户端接受协议，也不会伪造 trusted。
-- 以下情况会失败：入口未注册、source 名称已存在但参数不同、安装包主机未在 Stacktory 的 installer_hosts 中、manifest 缺少 InstallerSha256、下载内容 hash 不匹配。
+- 以下情况会失败：入口未注册、source 名称已存在但参数不同、manifest 缺少 InstallerSha256、下载内容 hash 不匹配。
+- Proxy 模式只允许显式 `installer_hosts`；Index 模式不使用该字段，只允许 manifest 声明的公网 HTTPS 安装包地址，并在连接层拒绝私网解析结果。
 - Group 按成员顺序回退；Proxy 只访问自身，不会自动切换到兄弟来源。
