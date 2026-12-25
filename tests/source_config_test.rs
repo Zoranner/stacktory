@@ -206,3 +206,13 @@ fn rejects_dot_source_names() {
         assert!(error.to_string().contains("source name"));
     }
 }
+
+#[test]
+fn non_winget_ecosystems_reject_index_sources() {
+    let configuration = CONFIGURATION.replace(
+        "name = \"company-nexus\"\ntype = \"proxy\"\nbase_url = \"https://pkg.example.internal/repository/rustup-group\"",
+        "name = \"company-nexus\"\ntype = \"index\"\nbase_url = \"https://pkg.example.internal/index\"",
+    );
+
+    assert!(Config::from_toml(&configuration).is_err());
+}

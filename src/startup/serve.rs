@@ -11,6 +11,7 @@ use crate::{
     logging, retention,
     upstream::ArtifactBudget,
 };
+use tokio::sync::watch;
 
 const PUBLIC_URL_MARKER: &str = ".public-url";
 
@@ -26,18 +27,77 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut docker_listeners = Vec::new();
     let artifact_budget = ArtifactBudget::default();
-    let registry =
+    let (registry, winget_index) =
         configured_registry_with_budget(&config, &mut docker_listeners, &artifact_budget)?;
     let listener = TcpListener::bind((config.server.address, config.server.port)).await?;
-    retention::spawn(
+    let (shutdown, shutdown_rx) = watch::channel(false);
+    let signal_shutdown = shutdown.clone();
+    let signal_task = tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = signal_shutdown.send(true);
+    });
+    let winget_for_retention = winget_index.clone();
+    let metadata_retention_secs = config.retention.metadata_retention_secs;
+    let mut background_tasks = Vec::new();
+    if let Some(coordinator) = winget_index {
+        match coordinator.cleanup_staging() {
+            Ok(removed) if removed > 0 => {
+                logging::info(format!(
+                    "removed {removed} abandoned Winget index staging snapshots"
+                ));
+            }
+            Ok(_) => {}
+            Err(error) => logging::error(format!(
+                "failed to clean abandoned Winget index staging snapshots: {error}"
+            )),
+        }
+        background_tasks.extend(coordinator.spawn(shutdown_rx.clone()));
+    }
+    background_tasks.push(retention::spawn(
         config.storage.data_dir.clone(),
         log_file.clone(),
         config.retention,
-        retention::Maintainer::new(|data_dir, keep_revisions| {
-            crate::ecosystems::rustup::maintain::prune_snapshots(data_dir, keep_revisions)
-                .map_err(|error| error.to_string())
+        retention::Maintainer::new(move |data_dir, keep_revisions| {
+            let rustup =
+                crate::ecosystems::rustup::maintain::prune_snapshots(data_dir, keep_revisions);
+            let winget = winget_for_retention
+                .as_ref()
+                .map(|coordinator| {
+                    coordinator.prune(
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs(),
+                        metadata_retention_secs,
+                    )
+                })
+                .transpose();
+            let mut errors = Vec::new();
+            let mut removed = 0_u64;
+            let mut failed = 0_u64;
+            match rustup {
+                Ok((rustup_removed, rustup_failed)) => {
+                    removed = removed.saturating_add(rustup_removed);
+                    failed = failed.saturating_add(rustup_failed);
+                }
+                Err(error) => errors.push(error.to_string()),
+            }
+            match winget {
+                Ok(Some((winget_removed, winget_failed))) => {
+                    removed = removed.saturating_add(winget_removed);
+                    failed = failed.saturating_add(winget_failed);
+                }
+                Ok(None) => {}
+                Err(error) => errors.push(error),
+            }
+            if errors.is_empty() {
+                Ok((removed, failed))
+            } else {
+                Err(errors.join("; "))
+            }
         }),
-    );
+        shutdown_rx.clone(),
+    ));
     if let Some(rotated) = rotated_log {
         logging::info(format!("rotated stale log file to {rotated}"));
     }
@@ -57,23 +117,32 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     for docker_listener in docker_listeners {
         let listener = TcpListener::bind((docker_listener.address, docker_listener.port)).await?;
         let router = router_with_docker_entry(registry.clone(), docker_listener.entry_name);
+        let listener_shutdown = shutdown_rx.clone();
         docker_tasks.push(tokio::spawn(async move {
             if let Err(error) = axum::serve(listener, router)
-                .with_graceful_shutdown(shutdown_signal())
+                .with_graceful_shutdown(wait_for_shutdown(listener_shutdown))
                 .await
             {
                 logging::error(format!("docker listener failed: {error}"));
             }
         }));
     }
-    axum::serve(listener, router_with_rustup_and_registry(service, registry))
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    let server_result = axum::serve(listener, router_with_rustup_and_registry(service, registry))
+        .with_graceful_shutdown(wait_for_shutdown(shutdown_rx.clone()))
+        .await;
+    let _ = shutdown.send(true);
     for task in docker_tasks {
         if let Err(error) = task.await {
             logging::error(format!("docker listener task failed: {error}"));
         }
     }
+    for task in background_tasks {
+        if let Err(error) = task.await {
+            logging::error(format!("background task failed: {error}"));
+        }
+    }
+    signal_task.abort();
+    server_result?;
     Ok(())
 }
 
@@ -119,6 +188,14 @@ async fn shutdown_signal() {
         _ = terminate => {}
     }
     logging::info("shutdown signal received");
+}
+
+async fn wait_for_shutdown(mut shutdown: watch::Receiver<bool>) {
+    while !*shutdown.borrow() {
+        if shutdown.changed().await.is_err() {
+            return;
+        }
+    }
 }
 
 #[cfg(test)]

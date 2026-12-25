@@ -18,6 +18,7 @@ use axum::{
 use crate::{PublicUrls, SourcePool, audit::AuditSink, upstream::registry::AdapterRequest};
 
 use super::{
+    index::SnapshotStore,
     path::{WingetRoute, parse_route, validate_query},
     winget_error_response,
 };
@@ -28,6 +29,8 @@ pub struct WingetService {
     pub(crate) data_dir: PathBuf,
     pub(crate) audit: AuditSink,
     pub(crate) installer_hosts: BTreeMap<String, BTreeSet<String>>,
+    pub(crate) index_sources: BTreeMap<String, String>,
+    pub(crate) snapshot_store: SnapshotStore,
 }
 
 impl WingetService {
@@ -46,33 +49,51 @@ impl WingetService {
                 if request.method != Method::GET {
                     return StatusCode::METHOD_NOT_ALLOWED.into_response();
                 }
-                self.information(entry_name, pool)
-                    .await
-                    .map(|body| json_response(StatusCode::OK, body))
+                let result = if self.is_index_source(entry_name) {
+                    self.index_information(entry_name)
+                } else {
+                    self.information(entry_name, pool).await
+                };
+                result.map(|body| json_response(StatusCode::OK, body))
             }
             WingetRoute::ManifestSearch => {
                 if request.method != Method::POST {
                     return StatusCode::METHOD_NOT_ALLOWED.into_response();
                 }
-                self.search(entry_name, &request.body, pool)
-                    .await
-                    .map(|body| json_response(StatusCode::OK, body))
+                let result = if self.is_index_source(entry_name) {
+                    self.index_search(entry_name, &request.headers, &request.body)
+                        .await
+                } else {
+                    self.search(entry_name, &request.body, pool).await
+                };
+                result.map(|body| json_response(StatusCode::OK, body))
             }
             WingetRoute::PackageManifest { package_id } => {
                 if request.method != Method::GET {
                     return StatusCode::METHOD_NOT_ALLOWED.into_response();
                 }
                 match validate_query(request.query.as_deref()) {
-                    Ok(query) => self
-                        .manifest(
-                            entry_name,
-                            &package_id,
-                            query.as_deref(),
-                            &request.base_url,
-                            pool,
-                        )
-                        .await
-                        .map(|body| json_response(StatusCode::OK, body)),
+                    Ok(query) => {
+                        let result = if self.is_index_source(entry_name) {
+                            self.index_manifest(
+                                entry_name,
+                                &package_id,
+                                query.as_deref(),
+                                &request.base_url,
+                            )
+                            .await
+                        } else {
+                            self.manifest(
+                                entry_name,
+                                &package_id,
+                                query.as_deref(),
+                                &request.base_url,
+                                pool,
+                            )
+                            .await
+                        };
+                        result.map(|body| json_response(StatusCode::OK, body))
+                    }
                     Err(error) => Err(error),
                 }
             }
@@ -80,10 +101,13 @@ impl WingetService {
                 if request.method != Method::GET {
                     return StatusCode::METHOD_NOT_ALLOWED.into_response();
                 }
-                match self
-                    .installer(entry_name, &token, &request.base_url, pool)
-                    .await
-                {
+                let result = if self.is_index_source(entry_name) {
+                    self.index_installer(entry_name, &token, pool).await
+                } else {
+                    self.installer(entry_name, &token, &request.base_url, pool)
+                        .await
+                };
+                match result {
                     Ok(file) => Ok(artifact::installer_response(file).await),
                     Err(error) => Err(error),
                 }

@@ -56,6 +56,8 @@ struct RawDockerConfig {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawWingetConfig {
+    #[serde(default = "default_winget_refresh_interval")]
+    refresh_interval_secs: u64,
     sources: Vec<RawWingetSourceConfig>,
 }
 
@@ -151,6 +153,7 @@ impl RawSourceConfig {
         let require_https = match self.source_type {
             SourceType::Proxy => !self.allow_http.unwrap_or(false),
             SourceType::Group => false,
+            SourceType::Index => true,
         };
         Ok(SourceConfig {
             name: self.name,
@@ -166,15 +169,30 @@ fn default_visible() -> bool {
     true
 }
 
+fn default_winget_refresh_interval() -> u64 {
+    super::model::DEFAULT_WINGET_REFRESH_INTERVAL_SECS
+}
+
 impl SourceGraph {
     fn from_raw(sources: Vec<RawSourceConfig>) -> Result<Self, ConfigError> {
+        Self::from_raw_impl(sources, false)
+    }
+
+    fn from_raw_impl(
+        sources: Vec<RawSourceConfig>,
+        allow_index: bool,
+    ) -> Result<Self, ConfigError> {
         let mut hidden_from_docs = BTreeSet::new();
         let mut configs = Vec::with_capacity(sources.len());
         for source in sources {
             if !source.visible {
                 hidden_from_docs.insert(source.name.clone());
             }
-            configs.push(source.into_source_config()?);
+            let config = source.into_source_config()?;
+            if config.source_type == SourceType::Index && !allow_index {
+                return Err(ConfigError::IndexSourceNotAllowed(config.name));
+            }
+            configs.push(config);
         }
         let mut graph = Self::new(configs)?;
         graph.hidden_from_docs = hidden_from_docs;
@@ -214,6 +232,14 @@ impl SourceGraph {
                         return Err(ConfigError::WingetGroupWithInstallerHosts(name));
                     }
                 }
+                SourceType::Index => {
+                    if !source.installer_hosts.is_empty() {
+                        return Err(ConfigError::WingetIndexWithInstallerHosts(name));
+                    }
+                    if source.allow_http.is_some() {
+                        return Err(ConfigError::WingetIndexWithAllowHttp(name));
+                    }
+                }
                 SourceType::Proxy => {
                     if source.installer_hosts.is_empty() {
                         return Err(ConfigError::WingetInstallerHostsMissing(name));
@@ -237,7 +263,7 @@ impl SourceGraph {
                 members: source.members,
             });
         }
-        let mut graph = Self::from_raw(normalized)?;
+        let mut graph = Self::from_raw_impl(normalized, true)?;
         graph.hidden_from_docs = hidden_from_docs;
         Ok((graph, installer_hosts))
     }
@@ -272,6 +298,13 @@ impl Config {
         }
         if raw.retention.metadata_retention_secs == 0 {
             return Err(ConfigError::InvalidMetadataRetention);
+        }
+        if raw
+            .winget
+            .as_ref()
+            .is_some_and(|winget| winget.refresh_interval_secs == 0)
+        {
+            return Err(ConfigError::InvalidWingetRefreshInterval);
         }
         if raw.retention.audit_retention_days == 0 {
             return Err(ConfigError::InvalidAuditRetentionDays);
@@ -402,6 +435,7 @@ fn winget_config(raw: Option<RawWingetConfig>) -> Result<Option<WingetConfig>, C
     };
     let (sources, installer_hosts) = SourceGraph::from_raw_winget(raw.sources)?;
     Ok(Some(WingetConfig {
+        refresh_interval_secs: raw.refresh_interval_secs,
         sources,
         installer_hosts,
     }))

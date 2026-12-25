@@ -103,6 +103,7 @@ pub const DEFAULT_ARTIFACT_IDLE_SECS: u64 = 7_776_000;
 pub const DEFAULT_BINDING_IDLE_SECS: u64 = 7_776_000;
 pub const DEFAULT_LOG_RETENTION_DAYS: u64 = 30;
 pub const DEFAULT_LOG_DIR: &str = "logs";
+pub const DEFAULT_WINGET_REFRESH_INTERVAL_SECS: u64 = 86_400;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -165,6 +166,7 @@ pub type UpmConfig = EcosystemConfig;
 
 #[derive(Clone, Debug)]
 pub struct WingetConfig {
+    pub refresh_interval_secs: u64,
     pub sources: SourceGraph,
     pub installer_hosts: BTreeMap<String, BTreeSet<String>>,
 }
@@ -174,6 +176,7 @@ pub struct WingetConfig {
 pub enum SourceType {
     Proxy,
     Group,
+    Index,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -257,12 +260,27 @@ impl SourceGraph {
                         let referenced = entries.get(member).ok_or_else(|| {
                             ConfigError::UnknownGroupMember(source.name.clone(), member.clone())
                         })?;
-                        if referenced.source_type == SourceType::Group {
-                            return Err(ConfigError::NestedGroup(
+                        if referenced.source_type != SourceType::Proxy {
+                            return Err(ConfigError::GroupMemberNotProxy(
                                 source.name.clone(),
                                 member.clone(),
                             ));
                         }
+                    }
+                }
+                SourceType::Index => {
+                    let base_url = source
+                        .base_url
+                        .as_ref()
+                        .ok_or_else(|| ConfigError::IndexMissingBaseUrl(source.name.clone()))?;
+                    if !is_valid_source_url(base_url) {
+                        return Err(ConfigError::InvalidSourceUrl(source.name.clone()));
+                    }
+                    if base_url.scheme() != "https" {
+                        return Err(ConfigError::InsecureIndexSource(source.name.clone()));
+                    }
+                    if !source.members.is_empty() {
+                        return Err(ConfigError::IndexWithMembers(source.name.clone()));
                     }
                 }
             }
@@ -307,6 +325,7 @@ impl SourceGraph {
                     })
                     .collect(),
             ),
+            SourceType::Index => None,
         }
     }
 
@@ -315,6 +334,12 @@ impl SourceGraph {
             .values()
             .filter(|source| source.source_type == SourceType::Proxy)
             .collect()
+    }
+
+    pub fn contains_index(&self) -> bool {
+        self.entries
+            .values()
+            .any(|source| source.source_type == SourceType::Index)
     }
 }
 
@@ -354,14 +379,22 @@ pub enum ConfigError {
     GroupWithAllowHttp(String),
     #[error("proxy source `{0}` must not define members")]
     ProxyWithMembers(String),
+    #[error("index source `{0}` requires base_url")]
+    IndexMissingBaseUrl(String),
+    #[error("index source `{0}` must not define members")]
+    IndexWithMembers(String),
+    #[error("index source `{0}` requires an https base_url")]
+    InsecureIndexSource(String),
+    #[error("source `{0}` cannot use type index outside Winget")]
+    IndexSourceNotAllowed(String),
     #[error("group source `{0}` must contain at least one member")]
     EmptyGroup(String),
     #[error("group source `{0}` references unknown member `{1}`")]
     UnknownGroupMember(String, String),
     #[error("group source `{0}` contains duplicate member `{1}`")]
     DuplicateGroupMember(String, String),
-    #[error("group source `{0}` cannot reference group `{1}`")]
-    NestedGroup(String, String),
+    #[error("group source `{0}` cannot reference non-proxy member `{1}`")]
+    GroupMemberNotProxy(String, String),
     #[error("source `{0}` has an invalid base_url")]
     InvalidSourceUrl(String),
     #[error("source `{0}` uses http; set allow_http = true to opt in")]
@@ -370,6 +403,12 @@ pub enum ConfigError {
     WingetInstallerHostsMissing(String),
     #[error("Winget group source `{0}` must not define installer_hosts")]
     WingetGroupWithInstallerHosts(String),
+    #[error("Winget index source `{0}` must not define installer_hosts")]
+    WingetIndexWithInstallerHosts(String),
+    #[error("Winget index source `{0}` must not define allow_http")]
+    WingetIndexWithAllowHttp(String),
+    #[error("winget.refresh_interval_secs must be greater than zero")]
+    InvalidWingetRefreshInterval,
     #[error("Winget source `{0}` has invalid installer_hosts entry `{1}`")]
     InvalidWingetInstallerHost(String, String),
     #[error("NuGet source `{0}` base_url must be an actual `/v3/index.json` service index")]

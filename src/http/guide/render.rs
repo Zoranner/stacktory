@@ -319,6 +319,9 @@ fn render_sources_markdown(
     let groups = sources
         .iter()
         .filter(|source| source.source_type == SourceType::Group);
+    let indexes = sources
+        .iter()
+        .filter(|source| source.source_type == SourceType::Index);
     let docker = section.ecosystem == "docker";
     let show_registry = docker
         && sources
@@ -349,6 +352,17 @@ fn render_sources_markdown(
     } else {
         output.push_str("| 入口 | 地址 |\n| --- | --- |\n");
         for source in proxies {
+            let endpoint = endpoint_for(&section.ecosystem, &source.name, base_url)
+                .unwrap_or_else(|| "—".to_owned());
+            output.push_str(&format!("| `{}` | `{}` |\n", source.name, endpoint));
+        }
+    }
+
+    let indexes = indexes.collect::<Vec<_>>();
+    if !indexes.is_empty() {
+        output.push_str("\n### Index 入口（本地索引）\n\n");
+        output.push_str("| 入口 | 地址 |\n| --- | --- |\n");
+        for source in indexes {
             let endpoint = endpoint_for(&section.ecosystem, &source.name, base_url)
                 .unwrap_or_else(|| "—".to_owned());
             output.push_str(&format!("| `{}` | `{}` |\n", source.name, endpoint));
@@ -417,6 +431,10 @@ fn render_sources_html(section: &GuideSection, base_url: &str, catalog: &SourceC
         .iter()
         .filter(|source| source.source_type == SourceType::Group)
         .collect::<Vec<_>>();
+    let indexes = sources
+        .iter()
+        .filter(|source| source.source_type == SourceType::Index)
+        .collect::<Vec<_>>();
     let docker = section.ecosystem == "docker";
     let show_registry = docker
         && sources
@@ -459,6 +477,22 @@ fn render_sources_html(section: &GuideSection, base_url: &str, catalog: &SourceC
         output.push_str(&format!(
             r#"<div class="source-table-wrap"><table class="source-table"><thead><tr><th>入口</th>{additional_header}</tr></thead><tbody>{rows}</tbody></table></div>"#
         ));
+    }
+
+    if !indexes.is_empty() {
+        output.push_str(
+            r#"<h3 class="subsection-title">Index 入口（本地索引）</h3><div class="source-table-wrap"><table class="source-table"><thead><tr><th>入口</th><th>地址</th></tr></thead><tbody>"#,
+        );
+        for source in indexes {
+            let endpoint = endpoint_for(&section.ecosystem, &source.name, base_url)
+                .unwrap_or_else(|| "—".to_owned());
+            output.push_str(&format!(
+                r#"<tr><td><code class="source-name">{}</code></td><td><code class="source-url">{}</code></td></tr>"#,
+                escape_html(&source.name),
+                escape_html(&endpoint),
+            ));
+        }
+        output.push_str("</tbody></table></div>");
     }
 
     output.push_str(r#"<h3 class="subsection-title">Group 入口（按成员顺序回退）</h3>"#);
@@ -516,6 +550,7 @@ fn render_entry_picker(section: &GuideSection, base_url: &str, catalog: &SourceC
 
     let mut groups = Vec::new();
     let mut proxies = Vec::new();
+    let mut indexes = Vec::new();
     for source in catalog.sources(&section.ecosystem) {
         let Some(endpoint) = configurable_endpoint_for(&section.ecosystem, source, base_url) else {
             continue;
@@ -523,10 +558,11 @@ fn render_entry_picker(section: &GuideSection, base_url: &str, catalog: &SourceC
         match source.source_type {
             SourceType::Group => groups.push((source, endpoint)),
             SourceType::Proxy => proxies.push((source, endpoint)),
+            SourceType::Index => indexes.push((source, endpoint)),
         }
     }
 
-    if groups.len() + proxies.len() == 1 {
+    if groups.len() + proxies.len() + indexes.len() == 1 {
         return format!(
             r#"<div class="entry-picker"><span class="entry-picker-label">当前入口</span><code class="entry-current">{} · {}</code><code class="entry-url" data-entry-url>{}</code></div>"#,
             source_type_label(initial.source_type),
@@ -539,6 +575,7 @@ fn render_entry_picker(section: &GuideSection, base_url: &str, catalog: &SourceC
     for (label, type_label, entries) in [
         ("Group 入口", "Group", groups),
         ("Proxy 入口", "Proxy", proxies),
+        ("Index 入口", "Index", indexes),
     ] {
         if entries.is_empty() {
             continue;
@@ -630,6 +667,7 @@ fn source_type_label(source_type: SourceType) -> &'static str {
     match source_type {
         SourceType::Proxy => "Proxy",
         SourceType::Group => "Group",
+        SourceType::Index => "Index",
     }
 }
 

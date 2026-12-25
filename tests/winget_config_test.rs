@@ -34,6 +34,16 @@ type = "group"
 members = ["internal"]
 "#;
 
+const WINGET_INDEX: &str = r#"
+[winget]
+refresh_interval_secs = 120
+
+[[winget.sources]]
+name = "local"
+type = "index"
+base_url = "https://cdn.winget.microsoft.com/cache"
+"#;
+
 #[test]
 fn parses_winget_sources_with_a_proxy_installer_allowlist() {
     let config = Config::from_toml(&(BASE.to_owned() + WINGET)).expect("Winget configuration");
@@ -54,6 +64,7 @@ fn parses_winget_sources_with_a_proxy_installer_allowlist() {
         ]
     );
     assert!(!winget.installer_hosts.contains_key("group"));
+    assert_eq!(winget.refresh_interval_secs, 86_400);
     assert_eq!(
         winget
             .sources
@@ -115,5 +126,55 @@ fn winget_source_rejects_unknown_fields() {
         "base_url = \"https://winget.example/api\"",
         "base_url = \"https://winget.example/api\"\ninstaller_origin = [\"github.com\"]",
     );
+    assert!(Config::from_toml(&configuration).is_err());
+}
+
+#[test]
+fn parses_a_winget_index_source_and_refresh_interval() {
+    let config =
+        Config::from_toml(&(BASE.to_owned() + WINGET_INDEX)).expect("Winget index configuration");
+    let winget = config.winget.expect("Winget config");
+
+    assert!(winget.sources.get("local").is_some());
+    assert_eq!(winget.refresh_interval_secs, 120);
+}
+
+#[test]
+fn winget_index_rejects_methods_and_fields_owned_by_other_source_types() {
+    let with_installer_hosts = (BASE.to_owned() + WINGET_INDEX).replace(
+        "base_url =",
+        "installer_hosts = [\"github.com\"]\nbase_url =",
+    );
+    let with_members = (BASE.to_owned() + WINGET_INDEX)
+        .replace("base_url =", "members = [\"internal\"]\nbase_url =");
+    let with_http = (BASE.to_owned() + WINGET_INDEX).replace(
+        "https://cdn.winget.microsoft.com/cache",
+        "http://winget.example/cache",
+    );
+
+    for configuration in [with_installer_hosts, with_members, with_http] {
+        assert!(Config::from_toml(&configuration).is_err());
+    }
+}
+
+#[test]
+fn winget_index_cannot_be_a_group_member() {
+    let configuration = BASE.to_owned()
+        + WINGET_INDEX
+        + r#"
+[[winget.sources]]
+name = "group"
+type = "group"
+members = ["local"]
+"#;
+
+    assert!(Config::from_toml(&configuration).is_err());
+}
+
+#[test]
+fn winget_refresh_interval_must_be_positive() {
+    let configuration = (BASE.to_owned() + WINGET_INDEX)
+        .replace("refresh_interval_secs = 120", "refresh_interval_secs = 0");
+
     assert!(Config::from_toml(&configuration).is_err());
 }

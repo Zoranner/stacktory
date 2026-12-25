@@ -324,6 +324,56 @@ impl HttpFetcher {
         result
     }
 
+    pub(crate) async fn fetch_public_installer_safe_redirects_to_file(
+        &self,
+        url: Url,
+        timeout: Duration,
+        path: PathBuf,
+    ) -> Result<FetchedFile, FetchError> {
+        let (url, response) = self
+            .public_installer_redirect_response(url, timeout)
+            .await?;
+        let cleanup_path = path.clone();
+        let result = self.response_file(url, response, path).await;
+        if result.is_err() {
+            let _ = tokio::fs::remove_file(&cleanup_path).await;
+        }
+        result
+    }
+
+    async fn public_installer_redirect_response(
+        &self,
+        url: Url,
+        timeout: Duration,
+    ) -> Result<(Url, reqwest::Response), FetchError> {
+        let mut current_url = url;
+        for _ in 0..=3 {
+            if !is_public_installer_url(&current_url) {
+                return Err(FetchError::UnsafeArtifactRedirect(current_url));
+            }
+            let response = self
+                .client_for(false)
+                .get(current_url.clone())
+                .timeout(timeout)
+                .send()
+                .await
+                .map_err(|error| FetchError::Request(current_url.clone(), error))?;
+            if response.status().is_redirection() {
+                let location = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|value| value.to_str().ok())
+                    .ok_or_else(|| FetchError::UnsafeArtifactRedirect(current_url.clone()))?;
+                current_url = current_url
+                    .join(location)
+                    .map_err(|_| FetchError::UnsafeArtifactRedirect(current_url.clone()))?;
+                continue;
+            }
+            return Ok((current_url, response));
+        }
+        Err(FetchError::ArtifactRedirectLimit(current_url))
+    }
+
     async fn allowlisted_redirect_response(
         &self,
         url: Url,
@@ -804,6 +854,28 @@ pub(crate) fn is_allowed_installer_url(
         .is_some_and(|port| allowed_hosts.contains(&format!("{host}:{port}")))
 }
 
+pub(crate) fn is_public_installer_url(url: &Url) -> bool {
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || url.path().contains('\\')
+        || url.path().chars().any(char::is_control)
+        || url
+            .path()
+            .split('/')
+            .any(|segment| matches!(segment, "." | ".."))
+    {
+        return false;
+    }
+    let lowered_path = url.path().to_ascii_lowercase();
+    if lowered_path.contains("%2e") || lowered_path.contains("%2f") || lowered_path.contains("%5c")
+    {
+        return false;
+    }
+    url.host_str().is_some_and(is_public_host)
+}
+
 impl FetchError {
     pub(crate) fn status_code(&self) -> Option<u16> {
         match self {
@@ -834,7 +906,10 @@ impl FetchError {
 mod tests {
     use std::time::Duration;
 
-    use super::{PublicResolver, is_safe_registry_redirect, is_safe_registry_token_url};
+    use super::{
+        PublicResolver, is_public_installer_url, is_safe_registry_redirect,
+        is_safe_registry_token_url,
+    };
     use reqwest::dns::Resolve;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -850,6 +925,34 @@ mod tests {
 
         assert!(!is_safe_registry_redirect(&source, &target, true));
         assert!(is_safe_registry_redirect(&source, &target, false));
+    }
+
+    #[test]
+    fn public_installer_urls_require_https_public_hosts_and_no_credentials() {
+        for valid in [
+            "https://downloads.example.com/package.exe?version=1",
+            "https://1.1.1.1/package.exe",
+        ] {
+            assert!(
+                is_public_installer_url(&Url::parse(valid).expect("valid URL")),
+                "{valid}"
+            );
+        }
+        for rejected in [
+            "http://downloads.example.com/package.exe",
+            "https://127.0.0.1/package.exe",
+            "https://user@downloads.example.com/package.exe",
+            "https://downloads.example.com/package.exe#fragment",
+        ] {
+            assert!(
+                !is_public_installer_url(&Url::parse(rejected).expect("rejected URL")),
+                "{rejected}"
+            );
+        }
+        let normalized =
+            Url::parse("https://downloads.example.com/%2e%2e/package.exe").expect("normalized URL");
+        assert_eq!(normalized.path(), "/package.exe");
+        assert!(is_public_installer_url(&normalized));
     }
 
     #[test]

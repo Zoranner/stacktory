@@ -214,6 +214,10 @@ impl SourcePool {
             .is_some_and(|source| source.source_type == crate::SourceType::Group)
     }
 
+    pub fn has_source(&self, entry_name: &str) -> bool {
+        self.graph.get(entry_name).is_some()
+    }
+
     pub async fn fetch(
         &self,
         entry_name: &str,
@@ -344,6 +348,48 @@ impl SourcePool {
         match self
             .fetcher
             .fetch_with_headers_limited(url, headers, self.timeout(operation), limit)
+            .await
+        {
+            Ok(response) => Ok(SourceResponse {
+                source_name: source_name.to_owned(),
+                body: response.body,
+                content_type: response.content_type,
+                headers: response.headers,
+            }),
+            Err(error) if error.is_retryable() => Err(SourcePoolError::AllSourcesFailed {
+                entry_name: source_name.to_owned(),
+                request_key,
+                failures: error.to_string(),
+                status: None,
+            }),
+            Err(error) => Err(SourcePoolError::TerminalSourceError {
+                source_name: source_name.to_owned(),
+                status: error.status_code().unwrap_or_default(),
+                error: error.to_string(),
+            }),
+        }
+    }
+
+    pub(crate) async fn fetch_index_path_limited(
+        &self,
+        source_name: &str,
+        request_key: &str,
+        operation: FetchOperation,
+        limit: usize,
+    ) -> Result<SourceResponse, SourcePoolError> {
+        let _artifact_permit = self.artifact_permit(operation).await;
+        let source = self
+            .graph
+            .get(source_name)
+            .ok_or_else(|| SourcePoolError::UnknownEntry(source_name.to_owned()))?;
+        if source.source_type != crate::SourceType::Index {
+            return Err(SourcePoolError::UnknownEntry(source_name.to_owned()));
+        }
+        let request_key = normalize_proxy_path(request_key)?;
+        let url = source_url_raw(source, &request_key)?;
+        match self
+            .fetcher
+            .fetch_with_headers_limited(url, HeaderMap::new(), self.timeout(operation), limit)
             .await
         {
             Ok(response) => Ok(SourceResponse {
@@ -1006,6 +1052,38 @@ impl SourcePool {
         }
     }
 
+    pub(crate) async fn fetch_public_installer_to_file(
+        &self,
+        source_name: &str,
+        url: Url,
+        operation: FetchOperation,
+        path: PathBuf,
+    ) -> Result<FetchedFile, SourcePoolError> {
+        let _artifact_permit = self.artifact_permit(operation).await;
+        match self
+            .fetcher
+            .fetch_public_installer_safe_redirects_to_file(
+                url.clone(),
+                self.timeout(operation),
+                path,
+            )
+            .await
+        {
+            Ok(file) => Ok(file),
+            Err(error) if error.is_retryable() => Err(SourcePoolError::AllSourcesFailed {
+                entry_name: source_name.to_owned(),
+                request_key: url.path().to_owned(),
+                failures: error.to_string(),
+                status: error.status_code(),
+            }),
+            Err(error) => Err(SourcePoolError::TerminalSourceError {
+                source_name: source_name.to_owned(),
+                status: error.status_code().unwrap_or_default(),
+                error: error.to_string(),
+            }),
+        }
+    }
+
     pub async fn fetch_discovered_url_with_query_following_safe_redirects(
         &self,
         source_name: &str,
@@ -1320,5 +1398,28 @@ mod tests {
                 .is_none()
         );
         assert_eq!(pool.artifact_budget.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn public_installer_download_rejects_a_private_address_before_connecting() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let destination = directory.path().join("installer");
+        let pool = pool("winget", ArtifactBudget::default());
+        let error = pool
+            .fetch_public_installer_to_file(
+                "local",
+                Url::parse("https://127.0.0.1/installer.exe").expect("URL"),
+                FetchOperation::Artifact,
+                destination.clone(),
+            )
+            .await
+            .expect_err("private address");
+
+        assert!(matches!(
+            error,
+            super::SourcePoolError::AllSourcesFailed { .. }
+                | super::SourcePoolError::TerminalSourceError { .. }
+        ));
+        assert!(!destination.exists());
     }
 }

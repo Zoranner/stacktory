@@ -12,6 +12,7 @@ use crate::{
     logging::{self, LogFile, rotation},
     storage::layout,
 };
+use tokio::{sync::watch, task::JoinHandle};
 
 const AUDIT_FILE: &str = "events.jsonl";
 const AUDIT_ROTATED_PREFIX: &str = "events.";
@@ -79,11 +80,18 @@ pub fn spawn(
     log_file: std::sync::Arc<LogFile>,
     config: RetentionConfig,
     maintainer: Maintainer,
-) {
+    mut shutdown: watch::Receiver<bool>,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(config.cleanup_interval_secs));
         loop {
-            ticker.tick().await;
+            if *shutdown.borrow() {
+                break;
+            }
+            tokio::select! {
+                _ = shutdown.changed() => break,
+                _ = ticker.tick() => {}
+            }
             let data_dir = data_dir.clone();
             let log_file = log_file.clone();
             let maintainer = maintainer.clone();
@@ -103,7 +111,7 @@ pub fn spawn(
                 logging::error(format!("retention task failed: {error}"));
             }
         }
-    });
+    })
 }
 
 /// 按保留窗口清理生态存储、审计文件和运行日志。

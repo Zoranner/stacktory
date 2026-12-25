@@ -47,7 +47,7 @@ async fn named_source(
     let Some(registered) = state.registry.get(&ecosystem) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if registered.pool.proxy_members(&name).is_none() {
+    if !registered.pool.has_source(&name) {
         return StatusCode::NOT_FOUND.into_response();
     }
     let body = match to_bytes(body, 1024 * 1024).await {
@@ -158,4 +158,71 @@ async fn registry_cors(request: Request<Body>, next: Next) -> axum::response::Re
         header::HeaderValue::from_static("Origin, Access-Control-Request-Headers"),
     );
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeMap, sync::Arc};
+
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use tempfile::tempdir;
+    use tower::ServiceExt;
+    use url::Url;
+
+    use super::registry_routes;
+    use crate::{
+        PublicUrls, SourceConfig, SourceGraph, SourceType,
+        ecosystems::winget::{WingetAdapter, index::SnapshotStore},
+        upstream::{SourcePool, registry::AdapterRegistry},
+    };
+
+    #[tokio::test]
+    async fn index_sources_reach_the_adapter_and_report_not_ready() {
+        let directory = tempdir().expect("data directory");
+        let source = SourceConfig {
+            name: "local".to_owned(),
+            source_type: SourceType::Index,
+            base_url: Some(
+                Url::parse("https://cdn.winget.microsoft.com/cache").expect("source URL"),
+            ),
+            require_https: true,
+            members: Vec::new(),
+        };
+        let pool = Arc::new(
+            SourcePool::new(
+                "winget",
+                SourceGraph::new(vec![source.clone()]).expect("source graph"),
+            )
+            .expect("source pool"),
+        );
+        let mut registry = AdapterRegistry::new();
+        registry
+            .register(
+                "winget",
+                pool,
+                Arc::new(WingetAdapter::new_with_index(
+                    PublicUrls::from_primary(
+                        Url::parse("http://127.0.0.1:18761").expect("public URL"),
+                    ),
+                    directory.path(),
+                    BTreeMap::new(),
+                    BTreeMap::from([("local".to_owned(), source.fingerprint())]),
+                    SnapshotStore::new(directory.path()),
+                )),
+            )
+            .expect("register Winget");
+        let response = registry_routes(registry, None)
+            .oneshot(
+                Request::get("/mirror/winget/local/information")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
 }

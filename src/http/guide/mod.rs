@@ -225,6 +225,47 @@ members = ["hidden-official"]
     }
 
     #[test]
+    fn winget_guide_lists_index_sources_as_a_separate_direct_type() {
+        let config = Config::from_toml(
+            r#"
+            [server]
+            address = "127.0.0.1"
+            port = 18761
+            public_url = "https://pkg.example.test"
+
+            [storage]
+            data_dir = "./var/stacktory"
+
+            [rustup]
+            refresh_interval_secs = 3600
+            channels = ["stable"]
+
+            [[rustup.sources]]
+            name = "official"
+            type = "proxy"
+            base_url = "https://static.rust-lang.org"
+
+            [winget]
+
+            [[winget.sources]]
+            name = "local"
+            type = "index"
+            base_url = "https://cdn.winget.microsoft.com/cache"
+            "#,
+        )
+        .expect("Winget index guide config");
+        let catalog = SourceCatalog::from_config(&config);
+        let section = section_by_id("winget").expect("Winget section");
+        let html = render_section_html(section, "https://pkg.example.test", &catalog);
+        let markdown = render_section_markdown(section, "https://pkg.example.test", &catalog);
+
+        assert!(html.contains("Index 入口（本地索引）"));
+        assert!(html.contains(">local</code>"));
+        assert!(markdown.contains("### Index 入口（本地索引）"));
+        assert!(markdown.contains("| `local` |"));
+    }
+
+    #[test]
     fn npm_and_bun_share_the_node_group_and_npm_sources() {
         let catalog = SourceCatalog::sample();
         let npm = section_by_id("npm").expect("npm section");

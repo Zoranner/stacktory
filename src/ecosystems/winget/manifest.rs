@@ -32,12 +32,31 @@ pub(crate) struct RewrittenManifest {
     pub(crate) installers: Vec<ManifestInstaller>,
 }
 
+pub(crate) enum InstallerUrlPolicy<'a> {
+    Allowlist {
+        allowed_hosts: &'a BTreeSet<String>,
+        require_https: bool,
+    },
+    PublicHttps,
+}
+
+impl InstallerUrlPolicy<'_> {
+    fn allows(&self, url: &Url) -> bool {
+        match self {
+            Self::Allowlist {
+                allowed_hosts,
+                require_https,
+            } => installer_url_allowed(url, allowed_hosts, *require_https),
+            Self::PublicHttps => crate::upstream::fetch::is_public_installer_url(url),
+        }
+    }
+}
+
 struct RewriteContext<'a> {
     entry_name: &'a str,
     package_id: &'a str,
     request_query: Option<&'a str>,
-    allowed_hosts: &'a BTreeSet<String>,
-    require_https: bool,
+    installer_policy: InstallerUrlPolicy<'a>,
     base_url: &'a Url,
 }
 
@@ -48,6 +67,27 @@ pub(crate) fn rewrite_manifest(
     request_query: Option<&str>,
     allowed_hosts: &BTreeSet<String>,
     require_https: bool,
+    base_url: &Url,
+) -> Result<RewrittenManifest, WingetError> {
+    rewrite_manifest_with_policy(
+        source,
+        entry_name,
+        package_id,
+        request_query,
+        InstallerUrlPolicy::Allowlist {
+            allowed_hosts,
+            require_https,
+        },
+        base_url,
+    )
+}
+
+pub(crate) fn rewrite_manifest_with_policy(
+    source: &[u8],
+    entry_name: &str,
+    package_id: &str,
+    request_query: Option<&str>,
+    installer_policy: InstallerUrlPolicy<'_>,
     base_url: &Url,
 ) -> Result<RewrittenManifest, WingetError> {
     let mut value: Value = serde_json::from_slice(source)?;
@@ -79,8 +119,7 @@ pub(crate) fn rewrite_manifest(
         entry_name,
         package_id,
         request_query,
-        allowed_hosts,
-        require_https,
+        installer_policy,
         base_url,
     };
     let mut installers_out = Vec::new();
@@ -150,7 +189,7 @@ fn rewrite_version(
         let installer_url = Url::parse(installer_url.trim()).map_err(|_| {
             WingetError::InvalidManifest("InstallerUrl is not an absolute URL".to_owned())
         })?;
-        if !installer_url_allowed(&installer_url, context.allowed_hosts, context.require_https) {
+        if !context.installer_policy.allows(&installer_url) {
             return Err(WingetError::InstallerPolicy(
                 installer_url.host_str().unwrap_or_default().to_owned(),
             ));

@@ -1,6 +1,6 @@
 //! 按配置组装适配器注册表，并为 Docker 的标准 Registry 入口生成监听项。
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use crate::{
     Config,
@@ -12,7 +12,10 @@ use crate::{
         pypi::PyPiAdapter,
         upm::UpmAdapter,
         vscode::VscodeAdapter,
-        winget::WingetAdapter,
+        winget::{
+            WingetAdapter,
+            index::{GitNetworkConfig, SnapshotStore, WingetIndexCoordinator},
+        },
     },
     upstream::{ArtifactBudget, FetchTimeouts, SourcePool, registry::AdapterRegistry},
 };
@@ -37,13 +40,14 @@ fn configured_registry(
 ) -> Result<AdapterRegistry, Box<dyn std::error::Error>> {
     let artifact_budget = ArtifactBudget::default();
     configured_registry_with_budget(config, docker_listeners, &artifact_budget)
+        .map(|(registry, _)| registry)
 }
 
 pub(super) fn configured_registry_with_budget(
     config: &Config,
     docker_listeners: &mut Vec<DockerListener>,
     artifact_budget: &ArtifactBudget,
-) -> Result<AdapterRegistry, Box<dyn std::error::Error>> {
+) -> Result<(AdapterRegistry, Option<WingetIndexCoordinator>), Box<dyn std::error::Error>> {
     let mut registry = AdapterRegistry::new();
     let proxy_url = config.proxy.url.clone();
     let proxy_no_proxy = config.proxy.no_proxy.clone();
@@ -150,20 +154,48 @@ pub(super) fn configured_registry_with_budget(
             },
         )?;
     }
+    let mut winget_index = None;
     if let Some(winget) = config.winget.clone() {
-        register_ecosystem(
+        let index_sources = winget
+            .sources
+            .entries()
+            .filter(|source| source.source_type == crate::SourceType::Index)
+            .cloned()
+            .collect::<Vec<_>>();
+        let index_identities = index_sources
+            .iter()
+            .map(|source| (source.name.clone(), source.fingerprint()))
+            .collect();
+        let snapshot_store = SnapshotStore::new(config.storage.data_dir.clone());
+        let pool = register_ecosystem(
             &mut registry,
             "winget",
             winget.sources,
-            WingetAdapter::new(
+            WingetAdapter::new_with_index(
                 config.server.public_url.clone(),
                 config.storage.data_dir.clone(),
                 winget.installer_hosts,
+                index_identities,
+                snapshot_store.clone(),
             ),
             &registration,
         )?;
+        if !index_sources.is_empty() {
+            winget_index = Some(WingetIndexCoordinator::new(
+                snapshot_store,
+                pool,
+                index_sources,
+                config.storage.data_dir.clone(),
+                Duration::from_secs(winget.refresh_interval_secs),
+                config.upstream.artifact_timeout(),
+                GitNetworkConfig {
+                    proxy_url: config.proxy.url.clone(),
+                    no_proxy: config.proxy.no_proxy.clone(),
+                },
+            ));
+        }
     }
-    Ok(registry)
+    Ok((registry, winget_index))
 }
 
 fn register_ecosystem<A: crate::upstream::registry::Adapter>(
@@ -172,22 +204,19 @@ fn register_ecosystem<A: crate::upstream::registry::Adapter>(
     sources: crate::SourceGraph,
     adapter: A,
     context: &RegistrationContext<'_>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    registry.register(
-        ecosystem,
-        Arc::new(
-            SourcePool::new_with_proxy(
-                ecosystem,
-                sources,
-                context.proxy_url,
-                context.proxy_no_proxy,
-            )?
-            .with_artifact_budget(context.artifact_budget.clone())
-            .with_fetch_timeouts(context.fetch_timeouts),
-        ),
-        Arc::new(adapter),
-    )?;
-    Ok(())
+) -> Result<Arc<SourcePool>, Box<dyn std::error::Error>> {
+    let pool = Arc::new(
+        SourcePool::new_with_proxy(
+            ecosystem,
+            sources,
+            context.proxy_url,
+            context.proxy_no_proxy,
+        )?
+        .with_artifact_budget(context.artifact_budget.clone())
+        .with_fetch_timeouts(context.fetch_timeouts),
+    );
+    registry.register(ecosystem, pool.clone(), Arc::new(adapter))?;
+    Ok(pool)
 }
 
 #[cfg(test)]
@@ -254,6 +283,7 @@ mod tests {
                     .expect("upm sources"),
             }),
             winget: Some(WingetConfig {
+                refresh_interval_secs: 86_400,
                 sources: SourceGraph::new(vec![proxy("official", "http://127.0.0.1:9")])
                     .expect("Winget sources"),
                 installer_hosts: BTreeMap::from([(

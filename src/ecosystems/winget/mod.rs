@@ -1,6 +1,7 @@
 //! Winget REST source 只读适配器。
 
 mod cache;
+pub(crate) mod index;
 mod manifest;
 mod path;
 mod service;
@@ -14,6 +15,8 @@ use std::{
 
 use axum::http::StatusCode;
 use thiserror::Error;
+
+use index::SnapshotStore;
 
 use crate::{
     PublicUrls, SourcePool,
@@ -48,6 +51,8 @@ pub enum WingetError {
     InvalidManifest(String),
     #[error("Winget package `{package_id}` version `{version}` was not found")]
     VersionNotFound { package_id: String, version: String },
+    #[error("Winget package `{0}` was not found")]
+    PackageNotFound(String),
     #[error("Winget installer host is not allowed: {0}")]
     InstallerPolicy(String),
     #[error("Winget installer is not indexed: {0}")]
@@ -56,6 +61,8 @@ pub enum WingetError {
     InstallerIntegrityFailure(String),
     #[error("Winget source authentication is not supported: {0}")]
     UnsupportedAuthentication(String),
+    #[error("Winget index source is not ready: {0}")]
+    IndexUnavailable(String),
     #[error("Winget binding is invalid: {0}")]
     InvalidBinding(String),
     #[error("Winget storage I/O failed: {0}")]
@@ -86,6 +93,24 @@ impl WingetAdapter {
         }
     }
 
+    pub(crate) fn new_with_index(
+        public_urls: impl Into<PublicUrls>,
+        data_dir: impl Into<PathBuf>,
+        installer_hosts: BTreeMap<String, BTreeSet<String>>,
+        index_sources: BTreeMap<String, String>,
+        snapshot_store: SnapshotStore,
+    ) -> Self {
+        Self {
+            service: Arc::new(WingetService::new_with_index(
+                public_urls,
+                data_dir,
+                installer_hosts,
+                index_sources,
+                snapshot_store,
+            )),
+        }
+    }
+
     pub fn service(&self) -> &WingetService {
         &self.service
     }
@@ -98,12 +123,32 @@ impl WingetService {
         installer_hosts: BTreeMap<String, BTreeSet<String>>,
     ) -> Self {
         let data_dir = data_dir.into();
+        let snapshot_store = SnapshotStore::new(data_dir.clone());
+        Self::new_with_index(
+            public_urls,
+            data_dir,
+            installer_hosts,
+            BTreeMap::new(),
+            snapshot_store,
+        )
+    }
+
+    pub(crate) fn new_with_index(
+        public_urls: impl Into<PublicUrls>,
+        data_dir: impl Into<PathBuf>,
+        installer_hosts: BTreeMap<String, BTreeSet<String>>,
+        index_sources: BTreeMap<String, String>,
+        snapshot_store: SnapshotStore,
+    ) -> Self {
+        let data_dir = data_dir.into();
         cleanup_temporary_files(&data_dir);
         Self {
             public_urls: public_urls.into(),
             audit: AuditSink::new(data_dir.clone()),
             data_dir,
             installer_hosts,
+            index_sources,
+            snapshot_store,
         }
     }
 
@@ -170,7 +215,8 @@ pub(crate) fn failure_category(error: &WingetError) -> &'static str {
     match error {
         WingetError::Source(error) => source_failure_category(error),
         WingetError::InvalidPath(_) | WingetError::InstallerNotIndexed(_) => "not_found",
-        WingetError::VersionNotFound { .. } => "not_found",
+        WingetError::IndexUnavailable(_) => "index_unavailable",
+        WingetError::VersionNotFound { .. } | WingetError::PackageNotFound(_) => "not_found",
         WingetError::InvalidRequest(_) => "invalid_request",
         WingetError::InvalidInformation(_) => "invalid_information",
         WingetError::InvalidSearch(_) => "invalid_search",
@@ -217,13 +263,15 @@ pub(crate) fn winget_error_response(error: &WingetError) -> axum::response::Resp
     let status = match error {
         WingetError::InvalidPath(_)
         | WingetError::InstallerNotIndexed(_)
-        | WingetError::VersionNotFound { .. } => StatusCode::NOT_FOUND,
+        | WingetError::VersionNotFound { .. }
+        | WingetError::PackageNotFound(_) => StatusCode::NOT_FOUND,
         WingetError::Source(SourcePoolError::UnknownEntry(_)) => StatusCode::NOT_FOUND,
         WingetError::Source(SourcePoolError::TerminalSourceError { status: 404, .. })
         | WingetError::Source(SourcePoolError::AllSourcesFailed {
             status: Some(404), ..
         }) => StatusCode::NOT_FOUND,
         WingetError::InvalidRequest(_) => StatusCode::BAD_REQUEST,
+        WingetError::IndexUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
         WingetError::InvalidInformation(_)
         | WingetError::InvalidSearch(_)
         | WingetError::InvalidManifest(_)

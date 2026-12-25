@@ -7,7 +7,7 @@ COPY web web
 RUN cargo build --release --locked
 
 FROM debian:bookworm-slim AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --no-create-home --uid 1000 stacktory
 WORKDIR /app

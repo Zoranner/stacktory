@@ -35,6 +35,126 @@ pub(crate) struct InstallerFile {
 }
 
 impl WingetService {
+    pub(crate) async fn index_installer(
+        &self,
+        entry_name: &str,
+        token: &str,
+        pool: &SourcePool,
+    ) -> Result<InstallerFile, WingetError> {
+        let Some(binding) = cache::read_binding(&self.data_dir, entry_name, token)? else {
+            return Err(WingetError::InstallerNotIndexed(token.to_owned()));
+        };
+        let current_fingerprint = self
+            .index_sources
+            .get(entry_name)
+            .ok_or_else(|| WingetError::IndexUnavailable("source is not an index".to_owned()))?;
+        if binding.selected_proxy != entry_name
+            || binding.source_fingerprint != *current_fingerprint
+        {
+            return Err(WingetError::InstallerNotIndexed(token.to_owned()));
+        }
+        let upstream_url = Url::parse(&binding.upstream_url).map_err(|_| {
+            WingetError::InvalidBinding("stored installer URL is invalid".to_owned())
+        })?;
+        let allowed = crate::upstream::fetch::is_public_installer_url(&upstream_url);
+        if !allowed {
+            let error = WingetError::InstallerPolicy(
+                upstream_url.host_str().unwrap_or_default().to_owned(),
+            );
+            self.record_object(
+                "winget_installer_read",
+                WingetAuditDetails {
+                    object_key: &format!("installers/{token}"),
+                    entry_name,
+                    selected_proxy: entry_name,
+                    object_type: "installer",
+                    cache_status: "failed",
+                    failure_category: Some("installer_policy"),
+                },
+            )?;
+            return Err(error);
+        }
+
+        let cache_path = cache::artifact_path(
+            &self.data_dir,
+            entry_name,
+            entry_name,
+            &binding.package_id,
+            &binding.version,
+            token,
+        );
+        if cache_path.exists() {
+            if cache::verify_file_sha256(&cache_path, &binding.installer_sha256)? {
+                let _ = crate::storage::access::note_access(&cache_path);
+                self.record_object(
+                    "winget_installer_read",
+                    WingetAuditDetails {
+                        object_key: &format!("installers/{token}"),
+                        entry_name,
+                        selected_proxy: entry_name,
+                        object_type: "installer",
+                        cache_status: "hit",
+                        failure_category: None,
+                    },
+                )?;
+                return installer_file(cache_path, &binding);
+            }
+            cache::remove_if_present(&cache_path)?;
+        }
+
+        let temporary = cache::temporary_path(&self.data_dir)?;
+        let downloaded = pool
+            .fetch_public_installer_to_file(
+                entry_name,
+                upstream_url,
+                FetchOperation::Artifact,
+                temporary,
+            )
+            .await?;
+        if !downloaded
+            .sha256
+            .eq_ignore_ascii_case(&binding.installer_sha256)
+            || !cache::verify_file_sha256(&downloaded.path, &binding.installer_sha256)?
+        {
+            let _ = tokio::fs::remove_file(&downloaded.path).await;
+            let error = WingetError::InstallerIntegrityFailure(format!(
+                "installer `{token}` SHA-256 does not match the manifest"
+            ));
+            self.record_object(
+                "winget_installer_read",
+                WingetAuditDetails {
+                    object_key: &format!("installers/{token}"),
+                    entry_name,
+                    selected_proxy: entry_name,
+                    object_type: "installer",
+                    cache_status: "failed",
+                    failure_category: Some("integrity_mismatch"),
+                },
+            )?;
+            return Err(error);
+        }
+        cache::publish_verified_file(&downloaded.path, &cache_path)?;
+        let mut updated = binding;
+        updated.content_type = downloaded.content_type;
+        updated.validated_at_unix_secs = now_unix_secs();
+        if let Err(error) = cache::write_binding(&self.data_dir, entry_name, &updated) {
+            let _ = std::fs::remove_file(&cache_path);
+            return Err(error);
+        }
+        self.record_object(
+            "winget_installer_read",
+            WingetAuditDetails {
+                object_key: &format!("installers/{token}"),
+                entry_name,
+                selected_proxy: entry_name,
+                object_type: "installer",
+                cache_status: "published",
+                failure_category: None,
+            },
+        )?;
+        installer_file(cache_path, &updated)
+    }
+
     pub(crate) async fn installer(
         &self,
         entry_name: &str,
