@@ -97,8 +97,9 @@
      失败处理，group 可回退，否则返回 `502`。
    - 成功时原样返回上游 JSON，记录 `cargo_search_read`（`object_type=search`、
      `cache_status=miss`、`selected_proxy`），不落盘缓存。
-   - 全部失败记录 `cargo_search_fetch_failed` 并返回既有 `AllSourcesFailed`
-     （`502`）。
+   - 全部失败记录 `cargo_search_fetch_failed` 并返回既有 `AllSourcesFailed`。
+     直接来源保留上游终端错误状态；group 全部成员为 `404` 时返回 `404`，其他
+     全失败返回 `502`。
 3. `CargoRegistryConfig` 增加可选字段 `api`，由上游 `config.json` 解析；
    Stacktory 自身输出的 `config.json` 始终带 `api`。
 4. `CargoService::handle_request` 接收查询串，由 `Adapter::handle` 传入
@@ -173,6 +174,8 @@
   - group 首个成员无 `api` 或失败时回退第二个成员并记录 `selected_proxy`；
   - 未知参数、超长查询、非法 `per_page` 返回 `400`；
   - 上游无 `api`、响应缺少 `crates`/`meta.total` 返回 `502`；
+  - group 全部成员为 `404` 返回 `404`，其他全失败返回 `502`；直接来源保留
+    上游终端错误状态；
   - 连续两次搜索都请求上游，证明不缓存。
 - 回归：`cargo test --test cargo_service_test --test cargo_index_test --test cargo_path_test`。
 - 全量检查：`cargo fmt --all -- --check`、

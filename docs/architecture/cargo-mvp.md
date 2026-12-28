@@ -75,7 +75,8 @@ Stacktory 对外的 `config.json` 不转发上游配置，而是生成唯一的 
 
 成功响应原样返回，绑定单个 `selected_proxy` 并写入 `cargo_search_read` 审计
 （`object_type=search`、`cache_status=miss`）；不写任何缓存。成员无 `api`、
-响应不合法或来源失败时，group 按成员顺序回退；全部失败返回 `502`。
+响应不合法或来源失败时，group 按成员顺序回退。直接来源保留上游返回的终端
+错误状态；group 全部成员为 `404` 时返回 `404`，其他全失败返回 `502`。
 
 客户端使用 `cargo search` 时需要在 Cargo 配置中提供 `[registries.<name>]` 的
 `index`，并用 `--registry <name>` 指定入口；只配置 crates.io source replacement
@@ -140,8 +141,9 @@ group 的每个 proxy 独立尝试 index 和 crate。网络/5xx、非法 index �
   -> 返回内部化响应
 ```
 
-未知命名入口、非法路径和 index 中不存在的 crate 版本返回 404。无可用来源或
-完整性失败返回 502。缓存目录创建、读取、写入或审计存储失败返回 500。
+未知命名入口、非法路径和 index 中不存在的 crate 版本返回 404。group 全部
+来源为 404 时返回 404；其他无可用来源或完整性失败返回 502。缓存目录创建、
+读取、写入或审计存储失败返回 500。
 Cargo 的读取、缓存、回退、发布和失败会写入结构化审计事件；适配器不记录上游
 响应正文，也不接受客户端提供的上游 URL。
 
